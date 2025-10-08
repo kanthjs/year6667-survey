@@ -3,70 +3,89 @@
 # Fixed Version by P'Tonkhao for N'Kan
 # =============================================================================
 
-# 1. ติดตั้ง Package (รันครั้งเดียว แล้ว comment ทิ้ง)
-# install.packages(c("sf", "dplyr", "ggplot2", "gstat", "stars", "ggspatial"))
-
-# 2. โหลด Package
+#  โหลด Package
 library(sf)
 library(dplyr)
 library(ggplot2)
 library(gstat)
 library(stars)
 library(ggspatial)
+library(geodata)
+library(terra)
+# level = 1 คือจังหวัด
+#thai_prov <- geodata::gadm(country = "THA", level = 1, path = "data")
+thai_prov <- readRDS("D:/Github/year6667-survey/data/gadm/gadm41_THA_1_pk.rds")
+# แปลงจาก SpatVector เป็น sf
+thai_prov_sf <- st_as_sf(thai_prov)
 
-# โหลดข้อมูลจังหวัดไทย (สมมติว่ามี shapefile อยู่แล้ว)
-thai_prov <- st_read("path/to/thailand_provinces.shp")
-thai_prov_utm <- st_transform(thai_prov, crs = 32647) # UTM Zone 47N สำหรับไทย
-
-# แล้วใช้ thai_prov_utm แทน nc_utm ในโค้ดทั้งหมด
+# แปลงพิกัดเป็น UTM Zone 47N (หน่วยเมตร)
+thai_prov_utm <- st_transform(thai_prov_sf, 32647) # UTM Zone 47N สำหรับไทย
 
 # 4. จำลองข้อมูลจุดตัวอย่าง (100 จุด)
 set.seed(123)
-sample_points <- st_sample(nc_utm, 100) %>%
+sample_points <- st_sample(thai_prov_utm, 100) %>%
   st_as_sf() %>%
-  mutate(cfu_g_soil = runif(100, 0, 200))
+  mutate(severity = runif(100, 0, 100))
 
 # 5. สร้างกริดสำหรับ Interpolation
 # ใช้ st_bbox และแปลงเป็น stars object
-grid <- st_as_stars(st_bbox(nc_utm), dx = 10000, dy = 10000)
+grid <- st_as_stars(st_bbox(thai_prov_utm), dx = 10000, dy = 10000)
 
 # ตั้งค่า CRS ให้ตรงกับข้อมูลต้นทาง
-st_crs(grid) <- st_crs(nc_utm)
+st_crs(grid) <- st_crs(thai_prov_utm)
 
 # 6. ทำ IDW Interpolation
 idw_result <- gstat::idw(
-  formula = cfu_g_soil ~ 1,
+  formula = severity ~ 1,
   locations = sample_points,
   newdata = grid,
-  idp = 2  # inverse distance power (ค่าเริ่มต้น)
+  idp = 2 # inverse distance power (ค่าเริ่มต้น)
 )
+
+# ---- 5) จุด → raster stars (นี่แหละ idw_ras) ----
+idw_ras <- st_rasterize(idw_result["var1.pred"], dx = 10000, dy = 10000)
 
 # 7. Mask ให้แสดงเฉพาะพื้นที่ที่สนใจ
 idw_masked <- idw_result
-idw_masked[[1]][is.na(st_intersects(st_as_sf(idw_result, as_points = FALSE), 
-                                     nc_utm, sparse = FALSE))] <- NA
+# แปลง polygon ให้มี CRS ตรงกับ IDW raster
+thai_prov_utm <- st_transform(thai_prov_utm, st_crs(idw_result))
+
+# ใช้ st_intersects() แบบ vectorized แล้วให้ผลขนาดตรงกัน
+mask <- st_intersects(idw_result, thai_prov_utm, sparse = FALSE)
+
+# mask เป็น matrix TRUE/FALSE มีขนาดเท่ากับ raster grid
+idw_masked <- idw_result
+idw_masked[!mask] <- NA
+
 
 # 8. สร้างแผนที่
 final_map <- ggplot() +
   # พื้นหลัง: ค่า CFU ที่ประมาณได้
   geom_stars(data = idw_result, aes(fill = var1.pred), alpha = 0.8) +
-  
+
   # สเกลสี: Blue (ต่ำ) -> Yellow (กลาง) -> Red (สูง)
   scale_fill_gradientn(
-    colors = c("#2166AC", "#4393C3", "#92C5DE", "#FFFFBF", 
-               "#FDAE61", "#F46D43", "#D73027"),
-    name = "CFU/g of soil",
+    colors = c(
+      "#2166AC",
+      "#4393C3",
+      "#92C5DE",
+      "#FFFFBF",
+      "#FDAE61",
+      "#F46D43",
+      "#D73027"
+    ),
+    name = "Severity",
     na.value = "transparent",
-    limits = c(0, 200)
+    limits = c(0, 100)
   ) +
-  
+
   # เส้นขอบเขตจังหวัด
-  geom_sf(data = nc_utm, fill = NA, color = "black", linewidth = 0.5) +
-  
+  geom_sf(data = thai_prov_utm, fill = NA, color = "black", linewidth = 0.3) +
+
   # จุดตัวอย่าง
-  geom_sf(data = sample_points, shape = 21, fill = "white", 
-          color = "black", size = 2, stroke = 0.5) +
-  
+  #geom_sf(data = sample_points, shape = 21, fill = "white",
+  #        color = "black", size = 2, stroke = 0.5) +
+
   # มาตราส่วนและทิศเหนือ
   annotation_scale(
     location = "bl",
@@ -80,15 +99,15 @@ final_map <- ggplot() +
     height = unit(1.2, "cm"),
     width = unit(1.2, "cm")
   ) +
-  
+
   # ชื่อและรายละเอียด
   labs(
-    title = "Spatial Distribution of Soil CFU in North Carolina",
-    subtitle = "Inverse Distance Weighted (IDW) Interpolation from 100 Sample Points",
+    title = "Spatial Distribution of Leaf Blast Severity",
+    subtitle = "Inverse Distance Weighted (IDW) Interpolation from 100 Survey Points",
     x = "Easting (m)",
     y = "Northing (m)"
   ) +
-  
+
   # ธีมแผนที่
   theme_minimal() +
   theme(
@@ -104,9 +123,22 @@ final_map <- ggplot() +
 # แสดงแผนที่
 print(final_map)
 
-# =============================================================================
-# หมายเหตุสำหรับน้องกันต์:
-# - หากต้องการใช้ข้อมูลจริงจากไทย ให้โหลด shapefile ของจังหวัดไทยด้วย st_read()
-# - ปรับค่า dx, dy ในการสร้างกริดตามความละเอียดที่ต้องการ
-# - ค่า idp (inverse distance power) สามารถปรับได้ (2-3 เป็นค่าทั่วไป)
-# =============================================================================
+
+## crop
+thai_prov_sf <- if (inherits(thai_prov, "SpatVector")) {
+  st_as_sf(thai_prov)
+} else {
+  thai_prov
+}
+
+thai_prov_sf <- st_transform(thai_prov_sf, st_crs(idw_ras))
+
+# 2) stars -> SpatRaster, sf -> SpatVector
+r_idw <- rast(idw_ras)
+poly <- vect(thai_prov_sf)
+
+# 3) ตัดนอกขอบเขตทิ้ง + บีบกรอบ
+r_masked <- mask(r_idw, poly) |> crop(poly)
+
+# 4) กลับเป็น stars เพื่อ ggplot/stars ต่อ
+idw_masked <- st_as_stars(r_masked)
