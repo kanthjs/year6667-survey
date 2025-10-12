@@ -21,38 +21,6 @@ required_packages <- c(
   "tibble"
 )
 
-# Function to safely install and load packages
-install_and_load <- function(packages) {
-  new_packages <- packages[!packages %in% rownames(installed.packages())]
-  if (length(new_packages) > 0) {
-    message(
-      "Installing missing packages: ",
-      paste(new_packages, collapse = ", ")
-    )
-    install.packages(new_packages, dependencies = TRUE)
-  }
-
-  loaded <- sapply(packages, function(pkg) {
-    tryCatch(
-      {
-        library(pkg, character.only = TRUE)
-        TRUE
-      },
-      error = function(e) {
-        warning(paste("Failed to load package:", pkg, "\nError:", e$message))
-        FALSE
-      }
-    )
-  })
-
-  if (!all(loaded)) {
-    stop("Some packages failed to load. Please check the warnings above.")
-  }
-  invisible(loaded)
-}
-
-install_and_load(required_packages)
-
 # -------------------------
 # Configuration Parameters
 # -------------------------
@@ -72,12 +40,6 @@ CONFIG <- list(
   # CRS codes
   crs_geographic = 4326, # WGS84
   crs_projected = 3857 # Web Mercator (meters)
-
-  # File paths
-  #  input_file = "rbd_thailand.csv",
-  #  output_points = "rbd_points.gpkg",
-  #  output_surfaces = "rbd_surfaces.gpkg",
-  #  output_diagnostics = "rbd_diagnostics.rds"
 )
 
 

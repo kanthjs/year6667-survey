@@ -1,13 +1,13 @@
 # ---- Packages ----
 library(sf)
-library(dplyr)
 library(gstat)
 library(stars)
 library(terra) # ใช้ mask/crop ให้จบสวย
 
 # ---- 1) ขอบเขตประเทศไทย (thai_prov) ----
 # ถ้าเป็น SpatVector (จาก .rds ของ geodata) ให้แปลงเป็น sf ก่อน
-thai_prov <- readRDS("gadm41_THA_1_pk.rds") # เปลี่ยน path ตามไฟล์ของคุณ
+thai_prov <- readRDS("data/gadm/gadm41_THA_1_pk.rds") # เปลี่ยน path ตามไฟล์ของคุณ
+
 thai_prov_sf <- if (inherits(thai_prov, "SpatVector")) {
   st_as_sf(thai_prov)
 } else {
@@ -20,10 +20,11 @@ thai_union <- st_union(thai_prov_sf) # รวมเป็น polygon เดี�
 
 # ---- 2) จุดตัวอย่าง (ตัวอย่าง: ใช้ centroid จังหวัดแทน) ----
 # ถ้าคุณมีจุดจริงอยู่แล้ว ให้ใช้จุดจริง + คอลัมน์ค่าที่จะ interpolate แทนบล็อกนี้
-set.seed(123)
-sample_points <- st_centroid(thai_prov_sf) |>
-  st_as_sf() |>
-  mutate(value = runif(n(), 0, 100)) # แทนที่ด้วยคอลัมน์จริงของคุณ เช่น risk
+
+#set.seed(123)
+#sample_points <- st_centroid(thai_prov_sf) |>
+#  st_as_sf() |>
+#  mutate(value = runif(n(), 0, 100)) # แทนที่ด้วยคอลัมน์จริงของคุณ เช่น risk
 
 # ---- 3) กริดสำหรับพยากรณ์ (ศูนย์กลางเซลล์) ----
 cell_m <- 20000 # ขนาดเซลล์ 20 กม. ปรับได้
@@ -33,14 +34,12 @@ grid_pts <- st_make_grid(
   what = "centers",
   square = TRUE
 )
+
 grid_sf <- st_as_sf(grid_pts)
 st_crs(grid_sf) <- st_crs(thai_union)
+
 # เอาเฉพาะจุดกริดที่อยู่ “ในประเทศ”
-grid_sf <- grid_sf[
-  st_within(grid_sf, thai_union, sparse = FALSE),
-  ,
-  drop = FALSE
-]
+grid_sf <- grid_sf[st_within(grid_sf, thai_union, sparse = FALSE), , drop = FALSE]
 
 # ---- 4) IDW → ได้ค่าที่จุดกริด (ยังเป็นจุด) ----
 idw_pt <- gstat::idw(
@@ -77,3 +76,36 @@ ggplot() +
   labs(title = "IDW Interpolation (Thailand)", x = NULL, y = NULL) +
   theme_minimal(base_size = 11) +
   theme(panel.grid = element_blank())
+
+
+#### ---- >
+# go to each analysis
+# load this library
+required_packages <- c(
+  "sf",
+  "spdep",
+  "spatstat.geom",
+  "spatstat.explore",
+  "gstat",
+  "terra",
+  "dplyr",
+  "classInt",
+  "ggplot2",
+  "viridis",
+  "readr",
+  "tibble"
+)
+
+coords <- st_coordinates(pts)
+  nb <- knearneigh(coords, k = 8) |> knn2nb()
+  lw <- nb2listw(nb, style = "W")
+
+  # Global Moran's I
+  m_global <- moran.test(pts_m$leaf_blast_pc, lw)
+  message(
+    "Global Moran's I: ",
+    round(m_global$estimate[1], 4),
+    " (p-value: ",
+    format.pval(m_global$p.value, digits = 3),
+    ")"
+  )
