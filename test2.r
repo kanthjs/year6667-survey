@@ -39,7 +39,7 @@ grid_sf <- st_as_sf(grid_pts)
 st_crs(grid_sf) <- st_crs(thai_union)
 
 # เอาเฉพาะจุดกริดที่อยู่ “ในประเทศ”
-grid_sf <- grid_sf[st_within(grid_sf, thai_union, sparse = FALSE), , drop = FALSE]
+grid_sf <- grid_sf[st_within(grid_sf, thai_union, sparse = FALSE), drop = FALSE]
 
 # ---- 4) IDW → ได้ค่าที่จุดกริด (ยังเป็นจุด) ----
 idw_pt <- gstat::idw(
@@ -97,15 +97,15 @@ required_packages <- c(
 )
 
 coords <- st_coordinates(pts)
-  nb <- knearneigh(coords, k = 8) |> knn2nb()
-  lw <- nb2listw(nb, style = "W")
+nb <- knearneigh(coords, k = 8) |> knn2nb()
+lw <- nb2listw(nb, style = "W")
 
-  # Global Moran's I
-  m_global <- moran.test(pts_m$leaf_blast_pc, lw)
-  message(
-    "Global Moran's I: ",
-    round(m_global$estimate[1], 4),
-    " (p-value: ",
-    format.pval(m_global$p.value, digits = 3),
-    ")"
-  )
+# Global Moran's I
+m_global <- moran.test(pts_m$leaf_blast_pc, lw)
+message(
+  "Global Moran's I: ",
+  round(m_global$estimate[1], 4),
+  " (p-value: ",
+  format.pval(m_global$p.value, digits = 3),
+  ")"
+)

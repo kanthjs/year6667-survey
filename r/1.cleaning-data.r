@@ -2,6 +2,16 @@
 library(tidyverse)
 library(readxl)
 library(here)
+library(sf)
+library(spdep)
+library(spatstat.geom)
+library(spatstat.explore)
+library(stringr)
+library(stars)
+library(raster)
+library(terra)
+library(ggspatial)
+
 
 #data_path <- here("data", "ricepest_survey_6667ed-published.xlsx")
 data_path <- here("data", "ricepest_survey_6667ed.xlsx")
@@ -35,11 +45,12 @@ blast_epi <- blast_epi %>%
 # ถ้าเป็น SpatVector (จาก .rds ของ geodata) ให้แปลงเป็น sf ก่อน
 thai_prov <- readRDS("data/gadm/gadm41_THA_1_pk.rds") # เปลี่ยน path ตามไฟล์ของคุณ
 
-thai_prov_sf <- if (inherits(thai_prov, "SpatVector")) {
-  st_as_sf(thai_prov)
-} else {
-  thai_prov
+if (inherits(thai_prov, "PackedSpatVector")) {
+  thai_prov <- terra::unwrap(thai_prov)
 }
+
+# แปลงเป็น sf
+thai_prov_sf <- st_as_sf(thai_prov)
 
 # ใช้ UTM Zone 47N เพื่อให้หน่วยเป็น "เมตร"
 thai_prov_sf <- st_transform(thai_prov_sf, 32647)

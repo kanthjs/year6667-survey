@@ -1,0 +1,373 @@
+---
+title: Local Moran's I
+execute:
+  echo: true
+format: html
+
+---
+
+
+การวิเคราะห์ ข้อมูลการสำรวจ อันที่จริงการสำรวจนี้เป็นการสำรวจที่สำรวจทั้งศัตรูข้าวที่เป็นแมลงศัตรูข้าว โรคข้าวและ สัตว์ศัตรูข้าว
+
+โหลด library ที่เกี่ยวข้อง เช่น tidyverse readxl here sf spdep spatstat.geom spatstat.explore stringr stars raster terra ggspatial โดยแต่ละ library นั้นมีส่วนในการวิเคราะห์ที่แตกต่างกัน เช่น
+
+```{r}
+#| warning: false
+#| message: false
+library(tidyverse)
+library(readxl)
+library(here)
+library(sf)
+library(spdep)
+library(spatstat.geom)
+library(spatstat.explore)
+library(stringr)
+library(stars)
+library(raster)
+library(terra)
+library(ggspatial)
+```
+
+ต่อมา โหลดข้อมูล
+```{r}
+data_path <- here("data", "ricepest_survey_6667ed.xlsx")
+blast_epi <- read_excel(data_path) %>% dplyr::select(province, lat, lon, leaf_blast_pc)
+```
+
+ลองดู distribution ของ leaf_blast_pc เป็นอย่างไร โดยใช้ ggplot
+```{r}
+# showing histrogram of leaf_blast_pc
+ ggplot(data = blast_epi, aes(x = leaf_blast_pc)) +
+     geom_histogram()
+```
+
+ต่อมาเตรียมแผนที่ประเทศไทย โดย โหลดไฟล์ shapefile ที่เก็บมาเป็น .rds จาก GADM หรือ  geodata package  มันเอาไว้จัดการกับรูปแบบข้อมูลพิเศษชื่อว่า PackedSpatVector
+
+ถ้ายังไม่มีไฟล์แผนที่ โหลดก่อน
+``` {r}
+#install.packages("geodata")
+#library(geodata)
+# level = 1 คือจังหวัด
+#thai_prov <- geodata::gadm(country = "THA", level = 1, path = "data")
+```
+
+``` {r}
+thai_prov <- readRDS("data/gadm/gadm41_THA_1_pk.rds")
+```
+ปรับนิดหน่อยเพื่อ
+
+```{r}
+# แปลงเป็น sf ใช้ UTM Zone 47N เพื่อให้หน่วยเป็น "เมตร"
+thai_prov_sf <- st_as_sf(thai_prov) |> st_transform(32647)
+
+thai_union <- st_union(thai_prov_sf) # รวมเป็น polygon เดียวเพื่อทำกริด/ตัดขอบ
+```
+
+```{r}
+# convert survey datafram to sf
+pts <- st_as_sf(
+  blast_epi,
+  coords = c("lon", "lat"),
+  crs = 4326, # ข้อมูล lat/lon ปกติอยู่ใน WGS84
+  remove = FALSE
+) |>
+  st_transform(32647) |>
+  mutate(leaf_blast_pc = as.numeric(leaf_blast_pc)) |>
+  filter(!is.na(leaf_blast_pc))
+
+```
+
+เก็บเฉพาะจุดที่อยู่ในประเทศไทย
+```{r }
+pts <- pts[st_within(pts, thai_union, sparse = FALSE), , drop = FALSE]
+
+```
+
+แผนที่ประเทศไทยที่แสดงจุดสำรวจ ต่าง ๆ
+
+```{r}
+# map with pts
+ggplot() +
+  geom_sf(
+    data = thai_prov_sf,
+    fill = "white",
+    color = "gray60",
+    linewidth = 0.3
+  ) +
+  geom_sf(data = pts, aes(color = leaf_blast_pc), size = 2) +
+  scale_color_viridis_c(name = "Leaf Blast\nSeverity (%)") +
+  annotation_scale(
+    location = "bl",
+    width_hint = 0.3,
+    text_cex = 0.8
+  ) +
+  annotation_north_arrow(
+    location = "tr",
+    which_north = "true",
+    style = north_arrow_fancy_orienteering(),
+    height = unit(1.2, "cm"),
+    width = unit(1.2, "cm")
+  ) +
+  labs(
+    title = "Leaf Blast Survey Points",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_minimal()
+
+```
+## Spatial Autocorrelation (Global Moran's I)
+
+```{r}
+# ใช้ k-nearest neighbors (k=8) ตามวิธี “optimized by nearest locations”
+coords <- st_coordinates(pts)
+
+nb  <- knearneigh(coords, k = 8) |> knn2nb()
+
+lw  <- nb2listw(nb, style = "W")
+
+```
+
+```{r}
+# Global Moran’s I
+m_global <- moran.test(pts$leaf_blast_pc, lw)
+m_global
+```
+Global Moran’s I = 0.069, p < 0.001
+ค่าบวก  จุดที่มีค่า สูง มักอยู่ใกล้กับจุดที่มีค่า สูง เช่นกัน (และค่าต่ำอยู่ใกล้ค่าต่ำ) ซึ่ง ค่า leaf blast incidence ไม่ได้สุ่มกระจาย แต่มีแนวโน้มจับกลุ่ม (spatial clustering)
+
+
+ต่อมา จึงต้องดู Local Moran’s I (LISA) เพื่อดูว่าจุดใดบ้างที่เป็นจุดที่มีค่า สูง อยู่ใกล้กับจุดที่มีค่า สูง (High-High) หรือต่ำอยู่ใกล้ต่ำ (Low-Low) หรือต่ำอยู่ใกล้สูง (Low-High) หรือ สูงอยู่ใกล้ต่ำ (High-Low)
+
+```{r}
+# Local Moran’s I (LISA) + จัดหมวด HH/LL/HL/LH
+li <- localmoran(pts$leaf_blast_pc, lw)
+```
+ได้ค่า Local Moran's I และค่า z-score มาเก็บใน pts
+
+```{r}
+pts$Ii <- li[, 1]
+pts$Z <- scale(pts$leaf_blast_pc)[, 1]
+
+# จำแนกคลัสเตอร์แบบมาตรฐาน
+pts$LISA_class <- dplyr::case_when(
+  pts$Z > 0 & pts$Ii > 0 ~ "High-High",
+  pts$Z < 0 & pts$Ii > 0 ~ "Low-Low",
+  pts$Z > 0 & pts$Ii < 0 ~ "High-Low",
+  pts$Z < 0 & pts$Ii < 0 ~ "Low-High",
+  TRUE ~ "Not sig"
+)
+```
+
+```{r}
+# showing map of pts at differnt LISA class
+# Plot points by LISA class
+ggplot() +
+  geom_sf(data = thai_prov_sf, fill = NA, color = "gray60", linewidth = 0.3) +
+  geom_sf(data = pts, aes(color = LISA_class), size = 2, alpha = 0.8) +
+  scale_color_manual(
+    values = c(
+      "High-High" = "#D73027",
+      "Low-Low" = "#2166AC",
+      "High-Low" = "#FDAE61",
+      "Low-High" = "#92C5DE",
+      "Not sig" = "gray80"
+    ),
+    name = "LISA Cluster"
+  ) +
+  labs(
+    title = "Local Moran's I (LISA) Cluster Map",
+    x = NULL, y = NULL
+  ) +
+  theme_minimal()
+```
+เพราะว่าในแต่ละจังหวัด อาจมีหลายคลัสเตอร์ปะปนกันอยู่ เช่น มีทั้ง High-High และ Low-Low ในจังหวัดเดียวกัน
+
+```{r}
+prov_lisa <- pts |>
+  st_drop_geometry() |>
+  group_by(province) |>
+  count(LISA_class) |>
+  # slice_max(n, n = 1, with_ties = FALSE) |>
+  dplyr::select(province, LISA_class)
+```
+
+```{r}
+thai_prov_sf_lisa <- thai_prov_sf |>
+  left_join(prov_lisa, by = "province")
+
+# Plot provinces colored by LISA class
+ggplot(thai_prov_sf_lisa) +
+  geom_sf(aes(fill = LISA_class), color = "gray40", linewidth = 0.3) +
+  scale_fill_manual(
+    values = c(
+      "High-High" = "#D73027",
+      "High-Low" = "#FDAE61",
+      "Low-Low" = "#2166AC",
+      "Low-High" = "#92C5DE",
+      "Not sig" = "gray80"
+    ),
+    name = "LISA Cluster"
+  ) +
+  labs(
+    title = "Province-level LISA Cluster Map",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_minimal()
+
+thai_prov_sf_lisa %>% filter(LISA_class == "High-High")
+
+```
+
+```{r}
+# want to show province not point showing cluster and if that province is high-high and high-low
+# Aggregate LISA class for each province (most frequent class)
+prov_lisa <- pts |>
+  st_drop_geometry() |>
+  group_by(province) |>
+  count(LISA_class) |>
+  # slice_max(n, n = 1, with_ties = FALSE) |>
+  dplyr::select(province, LISA_class)
+
+# datatable of table frequency
+lisa.dat <- table(prov_lisa$LISA_class, prov_lisa$province) %>% as.data.frame()
+```
+
+```{r}
+# select the province where highest frequency
+prov.moranI <- lisa.dat %>% filter(Freq > 0) %>% group_by(Var2) %>%
+  slice_max(order_by = Freq, n = 1, with_ties = FALSE)
+
+write.csv(prov.moranI, "prov.moranI.csv")
+
+```
+
+```{r}
+# ---- 1) อ่านตาราง index จาก Excel ----
+# ถ้าไฟล์อยู่โฟลเดอร์ทำงาน ให้ใช้ชื่อไฟล์ตรง ๆ
+# setwd("โฟลเดอร์ที่มีไฟล์ moran_province.xlsx") # ถ้าจำเป็น
+moran_df <- read_excel("moran_province.xlsx", sheet = "prov moranI") |>
+  rename(index = indec) |>
+  mutate(
+    province = str_squish(province),
+    index = factor(
+      index,
+      levels = c("High-High", "High-Low", "Low-High", "Low-Low")
+    )
+
+```
+
+```{r}
+# ---- 3) จูนชื่อจังหวัดให้ match กัน (กันช่องว่าง/วรรณยุกต์เพี้ยนเล็กน้อย) ----
+# ถ้าเคสชื่อไม่ตรง ให้ทำ mapping เพิ่มตรงนี้ได้
+# ตัวอย่างการแก้บางเคสที่พบบ่อย:
+m_fix <- moran_df |>
+  mutate(
+    province = case_when(
+      province == "กรุงเทพฯ" ~ "กรุงเทพมหานคร",
+      TRUE ~ province
+    )
+  )
+
+# remove "จังหวัด" outoff from NL_NAME_1
+#thai_prov_sf$th_prov <-
+
+thai_prov_sf$NL_NAME_1 <- gsub("^จังหวัด", "", thai_prov_sf$NL_NAME_1)
+
+
+# ---- 4) Join ตาราง index กับชั้นข้อมูลจังหวัด ----
+th_map <- thai_prov_sf |>
+  left_join(m_fix, by = c("NL_NAME_1" = "province"))
+
+# เช็คจังหวัดที่ยัง join ไม่ติด (ถ้ามี)
+not_matched <- th_map |>
+  st_drop_geometry() |>
+  filter(is.na(index)) |>
+  pull(NL_NAME_1)
+if (length(not_matched) > 0) {
+  message("จังหวัดที่ยังไม่มี index: ", paste(not_matched, collapse = ", "))
+}
+
+# ---- 5) วาดแผนที่ด้วย ggplot2 ----
+p.moran <- ggplot(th_map) +
+  geom_sf(aes(fill = index), linewidth = 0.2, color = "grey40") +
+  scale_fill_manual(
+    values = c(
+      "High-High" = "#f4a3a3", # แดงพาสเทล (hotspot นุ่ม)
+      "High-Low" = "#ffd37f", # ส้มเหลืองพาสเทล
+      "Low-High" = "#a6dba0", # เขียวมิ้นต์พาสเทล
+      "Low-Low" = "#9ecae1", # ฟ้าพาสเทล
+      "Not Significant" = "#fdfdfdff" # เทาอ่อนกลางๆ
+    ),
+    na.value = "white", # สีสำหรับค่า NA
+    drop = FALSE,
+    name = "Local Moran's I Cluster"
+  ) +
+  coord_sf() +
+  labs(
+    title = "Moran Quadrant by Province",
+    subtitle = "High-High / High-Low / Low-High / Low-Low",
+    caption = "แหล่งขอบเขตจังหวัด: OpenGISData-Thailand"
+  ) +
+  theme_void(base_size = 13) +
+  theme(
+    legend.position = "right",
+    plot.title = element_text(face = "bold")
+  ) +
+  annotation_scale(
+    location = "bl", # bottom left
+    width_hint = 0.25 # ปรับความกว้าง scale bar
+  ) +
+  annotation_north_arrow(
+    location = "bl", # ตำแหน่งเดียวกันแต่จะเลื่อนขึ้นเล็กน้อย
+    which_north = "true",
+    pad_x = unit(0.15, "in"),
+    pad_y = unit(0.5, "in"),
+    style = north_arrow_fancy_orienteering
+  )
+p.moran
+ggsave(
+  filename = "moran_province_poster.png", # หรือ .tiff / .pdf ก็ได้
+  plot = p.moran,
+  width = 12, # หน่วยนิ้ว (inches)
+  height = 16, # ปรับตามแนวตั้ง/แนวนอนที่ต้องการ
+  dpi = 600, # ความละเอียดสูงสำหรับโปสเตอร์ (300 สำหรับทั่วไป, 600 สำหรับพิมพ์ชัด)
+  bg = "white" # ใส่พื้นหลังขาวกันพิมพ์แล้วมีโปร่งใส
+)
+```
+
+
+```{r}
+prov_lisa %>% filter(LISA_class == "High-High")
+# Join LISA class to province polygons
+
+thai_prov_sf_lisa <- thai_prov_sf |>
+  left_join(prov_lisa, by = "province")
+
+```
+
+
+```{r}
+# Plot provinces colored by LISA class
+ggplot(thai_prov_sf_lisa) +
+  geom_sf(aes(fill = LISA_class), color = "gray40", linewidth = 0.3) +
+  scale_fill_manual(
+    values = c(
+      "High-High" = "#D73027",
+      "High-Low" = "#FDAE61",
+      "Low-Low" = "#2166AC",
+      "Low-High" = "#92C5DE",
+      "Not sig" = "gray80"
+    ),
+    name = "LISA Cluster"
+  ) +
+  labs(
+    title = "Province-level LISA Cluster Map",
+    x = NULL, y = NULL
+  ) +
+  theme_minimal()
+
+thai_prov_sf_lisa %>% filter(LISA_class == "High-High")
+```
+
