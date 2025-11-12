@@ -1,0 +1,244 @@
+---
+title: "1 Moran's I"
+date: 2024-06-15
+format: html
+---
+# intro
+ข้อมูลที่ใช้ในการวิเคราะห์ นี้ เป็นข้อมูลการสำรวจโรคข้าวในประเทศไทย
+
+## Load libraries
+โหลด ไลบรารี่ที่สำคัญก่อน
+```{r}
+# Load necessary libraries
+library(tidyverse)
+library(readxl)
+library(here)
+library(sf)
+library(spdep)
+library(spatstat.geom)
+library(spatstat.explore)
+library(stringr)
+library(stars)
+library(raster)
+library(terra)
+library(ggspatial)
+library(conflicted)
+conflict_prefer("select", "dplyr")
+conflict_prefer("filter", "dplyr")
+```
+
+ต่อไป ก็ โหลดข้อมูลการสำรวจโรคข้าว
+
+```{r}
+#data_path <- here("data", "ricepest_survey_6667ed-published.xlsx")
+data_path <- here("data", "ricepest_survey_6667ed.xlsx")
+
+survey6667 <- read_excel(path = data_path)
+
+unkeep_var <- c("survey_date", "rice_ecosystem", "rice_stage", "rice_variety",
+"weed_infestration_pc",
+"dominant_weed_type", "dominant_weed_species")
+
+survey6667_keep <- survey6667 %>% dplyr::select(-all_of(unkeep_var))
+
+# convert columns from rat_damage to orange_leaf_%
+survey6667_keep_ed <- survey6667_keep %>% mutate(across(rat_damage_pc:orange_leaf_pc, as.numeric))
+
+# ok i will work only with leaf_blast_pc
+blast_epi <- survey6667_keep_ed %>% dplyr::select(province_en, lat, lon, leaf_blast_pc)
+```
+
+```{r}
+# showing histrogram of leaf_blast_pc
+ ggplot(data = blast_epi, aes(x = leaf_blast_pc)) +  geom_histogram()
+```
+
+## stardard qqplot for checking the normality of the data
+```{r}
+qqnorm(blast_epi$leaf_blast_pc)
+# kolmogorov-smirnov test
+ks.test(blast_epi$leaf_blast_pc, "pnorm", mean=mean(blast_epi$leaf_blast_pc, na.rm=TRUE), sd=sd(blast_epi$leaf_blast_pc, na.rm=TRUE))
+
+```
+
+# เปรียบเทียบความรุนแรงระหว่างภูมิภาค/ระบบนิเวศนา (ecosystem)
+```{r}
+# create column as region
+blast_epi <- blast_epi %>%
+  mutate(region = case_when(
+    province_en %in% c("Chiang Mai", "Chiang Rai", "Lampang", "Lamphun", "Mae Hong Son", "Nan", "Phayao", "Phrae", "Uttaradit") ~ "North",
+    province_en %in% c("Kamphaeng Phet", "Nakhon Sawan", "Phetchabun", "Phichit", "Phitsanulok", "Sukhothai", "Tak") ~ "Lower North",
+    province_en %in% c("Chaiyaphum", "Khon Kaen", "Maha Sarakham", "Nakhon Ratchasima", "Roi Et", "Sakon Nakhon", "Udon Thani") ~ "Northeast",
+    province_en %in% c("Buriram", "Surin", "Sisaket") ~ "Lower Northeast",
+    province_en %in% c("Chanthaburi", "Chon Buri", "Rayong", "Trat") ~ "East",
+    province_en %in% c("Kanchanaburi",  "Lop Buri",  "Nakhon Pathom",  "Nonthaburi",  "Pathum Thani",  "Phra Nakhon Si Ayutthaya",  "Prachin Buri",  "Ratchaburi",  "Samut Prakan",  "Samut Sakhon",  "Samut Songkhram") ~ "Central",
+    province_en %in% c("Bangkok Metropolis") ~ "Bangkok",
+    province_en %in% c("Krabi",  "Chumphon",  "Nakhon Si Thammarat",  "Narathiwat",  "Pattani",  "Phangnga",  "Phatthalung",  "Phuket",  "Ranong",  "Satun",  "Songkhla",  "Surat Thani",  "Yala") ~ "South",
+    TRUE ~ NA_character_
+  ))
+```
+## Kruskal–Wallis
+```{r}
+kruskal_test <- kruskal.test(leaf_blast_pc ~ region, data = blast_epi)
+kruskal_test
+
+## Dunn’s post-hoc + แก้ Benjamini–Hochberg (FDR)
+library(FSA)
+dunn_test <- dunnTest(leaf_blast_pc ~ region, data = blast_epi, method = "bh")
+dunn_test
+```
+
+```{r}
+library(multcompView) # CLD
+library(effsize)      # cliff.delta
+library(rstatix)      # kruskal_effsize
+
+# สมมติ df ชื่อ blast_epi มีคอลัมน์: severity (ตัวเลข), region (แฟกเตอร์)
+# 1) Kruskal–Wallis + effect size
+kw <- kruskal.test(leaf_blast_pc ~ region, data = blast_epi)
+es <- kruskal_effsize(blast_epi, leaf_blast_pc ~ region, ci = FALSE)  # epsilon^2
+
+# 2) Dunn (BH)
+dres <- FSA::dunnTest(leaf_blast_pc ~ region, data = blast_epi, method = "bh")$res %>%
+  rename(p.adj = P.adj, z = Z, comparison = Comparison) %>%
+  mutate(sig = ifelse(p.adj < 0.05, "*", "")) %>%
+  arrange(p.adj)
+
+# 3) เฉพาะคู่ที่มีนัยฯ + คำนวณ Cliff's delta ต่อคู่
+pairs_sig <- dres %>% filter(p.adj < 0.05)
+
+calc_cliff <- function(a, b){
+  effsize::cliff.delta(a, b)$estimate
+}
+
+# สร้างตาราง effect size
+eff_tbl <- pairs_sig %>%
+  separate(comparison, into = c("g1","g2"), sep = " - ") %>%
+  rowwise() %>%
+  mutate(cliffs_delta = calc_cliff(
+    blast_epi$leaf_blast_pc[blast_epi$region==g1],
+    blast_epi$leaf_blast_pc[blast_epi$region==g2]
+  ))
+
+# 4) สร้าง CLD จาก median (หรือใช้ mean/trimmed mean ได้)
+med_tbl <- blast_epi %>%
+  group_by(region) %>%
+  summarise(med = median(leaf_blast_pc, na.rm=TRUE))
+
+# ใช้ p-value matrix สร้าง CLD
+# ทำ wide matrix ของ p.adj
+pmat <- FSA::dunnTest(leaf_blast_pc ~ region, data = blast_epi, method = "bh")$res %>%
+  select(Comparison, P.adj) %>%
+  separate(Comparison, c("g1","g2"), " - ") %>%
+  pivot_wider(names_from = g2, values_from = P.adj) %>%
+  column_to_rownames("g1") %>%
+  as.matrix()
+
+# The pmat is not a symmetric matrix, which multcompLetters requires.
+# We need to make it symmetric.
+pmat[lower.tri(pmat)] <- t(pmat)[lower.tri(pmat)]
+diag(pmat) <- 1 # Set diagonal to 1 (no difference)
+
+
+cld <- multcompView::multcompLetters(pmat, threshold = 0.05, reversed = TRUE)$Letters
+cld_tbl <- tibble(region = names(cld), cld = unname(cld))
+
+# 5) ตารางสรุป “พร้อมตีพิมพ์”
+table_pub <- eff_tbl %>%
+  transmute(Comparison = paste(g1,"vs",g2),
+            Z = round(z,3),
+            p.adj = signif(p.adj,3),
+            CliffDelta = round(cliffs_delta,3))
+
+# 6) รูป: boxplot + CLD
+plt <- blast_epi %>%
+  left_join(cld_tbl, by="region") %>%
+  ggplot(aes(region, leaf_blast_pc)) +
+  geom_violin(fill="#e6f0ff", color="#5b7") +
+  geom_boxplot(width=.15, outlier.shape=21, outlier.size=1.5) +
+  stat_summary(fun = median, geom="point", size=2, color="#c00") +
+  geom_text(data = distinct(cld_tbl),
+            aes(x = region, y = max(blast_epi$leaf_blast_pc), na.rm=TRUE)*1.05,
+            label = cld,
+            vjust = 0)  +
+  labs(x=NULL, y="Blast severity (score)") +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle=0, hjust=0.5))
+
+plt
+
+# 7) พิมพ์ผลรวม
+kw
+es
+table_pub
+
+```
+กราฟ มันไม่ได้ช่วยบอกอะไรชัดเจน
+
+
+```{r}
+ord <- blast_epi %>% group_by(region) %>%
+  summarise(n=n(), med=median(leaf_blast_pc, na.rm=TRUE)) %>%
+  arrange(med) %>% pull(region)
+
+boot_med <- function(x, R=2000){
+  m <- median(x, na.rm=TRUE)
+  b <- replicate(R, median(sample(x, replace=TRUE)))
+  data.frame(y=m, ymin=quantile(b, .025), ymax=quantile(b, .975))
+}
+
+ggplot(blast_epi, aes(x=region, leaf_blast_pc)) +
+  geom_jitter(width=.12, alpha=.25, size=1) +
+  stat_summary(fun.data=boot_med, color="#1f78b4", size=.6) +
+  scale_y_continuous(trans="log1p") +
+  labs(x=NULL, y="Leaf blast severity (%) [log1p]",
+       caption="Median with bootstrap 95% CI") +
+  theme_bw()
+
+```
+
+```{r}
+เด
+```
+
+```{r}
+blast_epi <- blast_epi %>%
+  mutate(leaf_blast_idx = cut(leaf_blast_pc,
+                                   breaks = c(-Inf, 0, 10, 30, 50, Inf),
+                                   labels = c("0", "1-10", "11-30", "31-50", ">50"),
+                                   right = TRUE, include.lowest = TRUE))
+
+# ---- 1) ขอบเขตประเทศไทย (thai_prov) ----
+# ถ้าเป็น SpatVector (จาก .rds ของ geodata) ให้แปลงเป็น sf ก่อน
+thai_prov <- readRDS("data/gadm/gadm41_THA_1_pk.rds") # เปลี่ยน path ตามไฟล์ของคุณ
+
+if (inherits(thai_prov, "PackedSpatVector")) {
+  thai_prov <- terra::unwrap(thai_prov)
+}
+```
+
+
+```{r}
+# แปลงเป็น sf
+thai_prov_sf <- st_as_sf(thai_prov)
+
+# ใช้ UTM Zone 47N เพื่อให้หน่วยเป็น "เมตร"
+thai_prov_sf <- st_transform(thai_prov_sf, 32647)
+thai_union <- st_union(thai_prov_sf) # รวมเป็น polygon เดียวเพื่อทำกริด/ตัดขอบ
+```
+
+```{r}
+# convert survey datafram to sf
+pts <- st_as_sf(blast_epi,
+                coords = c("lon","lat"),
+                crs = 4326,         # ข้อมูล lat/lon ปกติอยู่ใน WGS84
+                remove = FALSE) |>
+       st_transform(32647) |>
+       mutate(leaf_blast_pc = as.numeric(leaf_blast_pc)) |>
+       filter(!is.na(leaf_blast_pc))
+
+# กันพัง: เก็บเฉพาะจุดที่อยู่ในประเทศไทย
+pts <- pts[st_within(pts, thai_union, sparse = FALSE), , drop = FALSE]
+```
+
+# Moran's I is a measure of spatial autocorrelation, which quantifies the degree to which similar values cluster together in space. It is commonly used in spatial statistics to assess whether a given variable is randomly distributed or exhibits spatial patterns.
